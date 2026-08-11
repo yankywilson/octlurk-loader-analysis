@@ -1,0 +1,32 @@
+title: Runtime Resolution of GetVolumeInformationW by a Service DLL
+id: a1e5d3c7-6b84-4f92-8d01-7c46e2b9f558
+status: experimental
+description: |
+  The OctLurk loader resolves GetVolumeInformationW at runtime via LoadLibraryW +
+  GetProcAddress, using an obfuscated stack string, then formats the C: volume
+  serial with "%08X" to derive its decryption key. The API name never exists as a
+  contiguous string in the file.
+
+  A service-hosted DLL loading kernel32 dynamically and immediately querying the
+  volume serial before a file read is anomalous.
+author: Col. Wilson
+date: 2026/08/11
+tags:
+    - attack.defense-evasion
+    - attack.t1027.007
+    - attack.discovery
+    - attack.t1082
+logsource:
+    category: image_load
+    product: windows
+detection:
+    selection:
+        ImageLoaded|endswith: '\kernel32.dll'
+        Image|endswith:
+            - '\svchost.exe'
+            - '\services.exe'
+    condition: selection
+falsepositives:
+    - Extremely common on its own. Use ONLY correlated with the payload-container
+      file access rule within a short window - not as a standalone alert.
+level: low

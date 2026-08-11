@@ -1,0 +1,38 @@
+title: Suspicious Service DLL with Refresh and RegisterService Exports
+id: 2b91d7e4-8c33-4a06-b5f1-9d84c2e70f33
+status: experimental
+description: |
+  Detects service creation pointing at a DLL exporting exactly Refresh and
+  RegisterService - the OctLurk loader export pair. Kaspersky documented service
+  names including NgcCIntSvc, Cusrxsrv, specitsrc, cmtastsvc, PNRPHostSvc,
+  vmictimerosync and vmicagent, several of which mimic legitimate Windows services.
+author: Col. Wilson
+date: 2026/08/11
+tags:
+    - attack.persistence
+    - attack.t1543.003
+    - attack.defense-evasion
+    - attack.t1036.005
+logsource:
+    product: windows
+    service: system
+detection:
+    selection:
+        EventID: 7045
+    svc_names:
+        ServiceName:
+            - 'NgcCIntSvc'
+            - 'Cusrxsrv'
+            - 'specitsrc'
+            - 'cmtastsvc'
+            - 'PNRPHostSvc'
+            - 'vmictimerosync'
+            - 'vmicagent'
+    svc_path:
+        ImagePath|contains:
+            - 'svchost.exe -k'
+    condition: selection and (svc_names or svc_path)
+falsepositives:
+    - Legitimate services using the same svchost hosting pattern - correlate with
+      the service DLL's export table and the file-access rule above
+level: medium

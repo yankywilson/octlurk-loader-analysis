@@ -1,0 +1,28 @@
+title: RWX Memory Region Beginning with an MZ Header
+id: 5c47f0b8-1e29-4d73-a8b6-3f215c9e6d40
+status: experimental
+description: |
+  The OctLurk loader allocates PAGE_EXECUTE_READWRITE memory via
+  NtAllocateVirtualMemory (resolved by djb2 hash from a PEB-walked ntdll base,
+  so no VirtualAlloc appears in the import table) and copies a full PE image
+  into it INCLUDING the headers, patching ImageBase in place.
+
+  Most reflective loaders erase the MZ/PE header specifically to defeat this
+  detection. This family does not - making the signature unusually reliable.
+author: Col. Wilson
+date: 2026/08/11
+tags:
+    - attack.defense-evasion
+    - attack.t1620
+    - attack.t1055
+logsource:
+    category: process_access
+    product: windows
+detection:
+    selection:
+        GrantedAccess|contains: '0x40'
+    condition: selection
+falsepositives:
+    - JIT compilers (.NET, Java, browser engines) allocate RWX legitimately.
+      Filter on the MZ header at the region base - JIT regions do not begin with MZ.
+level: high

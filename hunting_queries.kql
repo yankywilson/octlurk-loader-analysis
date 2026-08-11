@@ -1,0 +1,153 @@
+// =====================================================================
+//  OctLurk Loader - Microsoft Defender XDR hunting queries
+//  Author : Col. Wilson   Date: 2026-08-11
+//  Ref    : 9ea2f55c1c91d04820f5082cf113c73c6320b157baa98d69654117cfc8458296
+//
+//  Ordered highest-fidelity first. Q1 is the primary hunt.
+// =====================================================================
+
+
+// ---------------------------------------------------------------------
+// Q1 - PAYLOAD CONTAINER  [HIGH FIDELITY - start here]
+//
+// The loader reads its encrypted payload from C:\Windows\Tasks\*.dat.
+// C:\Windows\Tasks is a legacy scheduled-task directory; .dat files there
+// are not a normal Windows artefact. This sample used bootcache.dat, but
+// the filename changes per build - hunt the directory, not the name.
+// ---------------------------------------------------------------------
+DeviceFileEvents
+| where Timestamp > ago(30d)
+| where FolderPath has @"C:\Windows\Tasks\"
+| where FileName endswith ".dat"
+| project Timestamp, DeviceName, FileName, FolderPath, SHA256,
+          InitiatingProcessFileName, InitiatingProcessCommandLine,
+          InitiatingProcessParentFileName, ActionType
+| sort by Timestamp desc
+
+
+// ---------------------------------------------------------------------
+// Q2 - CONTAINER READ BY A SERVICE-HOSTED PROCESS  [HIGHEST FIDELITY]
+//
+// Narrows Q1 to the actual loader behaviour. Near-zero expected volume.
+// ---------------------------------------------------------------------
+DeviceFileEvents
+| where Timestamp > ago(30d)
+| where FolderPath has @"C:\Windows\Tasks\"
+| where InitiatingProcessFileName in~ ("svchost.exe", "services.exe", "rundll32.exe")
+| project Timestamp, DeviceName, FileName, FolderPath,
+          InitiatingProcessFileName, InitiatingProcessCommandLine,
+          InitiatingProcessId, AccountName
+| sort by Timestamp desc
+
+
+// ---------------------------------------------------------------------
+// Q3 - LOADER FILE HASHES
+// This sample plus the five siblings published by Kaspersky.
+// None of the siblings were retrievable from public repositories - if one
+// appears in your estate it is a genuinely new artefact. Preserve it.
+// ---------------------------------------------------------------------
+let octlurk_sha256 = dynamic([
+    "9ea2f55c1c91d04820f5082cf113c73c6320b157baa98d69654117cfc8458296"
+]);
+let octlurk_md5 = dynamic([
+    "7c2f64461bb519c6cbf1fc687675514c",   // mscastrac.dll   (analysed)
+    "082d49ef9f14e6811d68c7e0e82e5069",   // oleasapi.dll
+    "f4578e869a735cfad691f927bae3e638",   // msbasesysdc.dll
+    "8269d6ba1b6842f9152c90cf7add9b93",   // vulkan-1.dll    (SilkLurk loader)
+    "a0cc7accc79abb0287aaba825d0351f0",   // OctLurk backdoor (decrypted)
+    "ef59aad625eebda8650aec5820d6ce69"    // RasTls.dll      (PlugX loader)
+]);
+union DeviceFileEvents, DeviceImageLoadEvents, DeviceProcessEvents
+| where Timestamp > ago(90d)
+| where SHA256 in~ (octlurk_sha256) or MD5 in~ (octlurk_md5)
+| project Timestamp, DeviceName, FileName, FolderPath, SHA256, MD5,
+          InitiatingProcessFileName
+
+
+// ---------------------------------------------------------------------
+// Q4 - SERVICE NAMES  (Kaspersky-published)
+// Several deliberately mimic legitimate Windows services.
+// ---------------------------------------------------------------------
+let svc = dynamic(["NgcCIntSvc","Cusrxsrv","specitsrc","cmtastsvc",
+                   "PNRPHostSvc","vmictimerosync","vmicagent"]);
+DeviceRegistryEvents
+| where Timestamp > ago(90d)
+| where RegistryKey has @"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services"
+| extend ServiceName = tostring(split(RegistryKey, @"\")[-1])
+| where ServiceName in~ (svc)
+| project Timestamp, DeviceName, RegistryKey, RegistryValueName,
+          RegistryValueData, InitiatingProcessFileName, InitiatingProcessCommandLine
+
+
+// ---------------------------------------------------------------------
+// Q5 - NETWORK IOCs  [READ THE CAVEAT]
+//
+// The LOADER HAS NO NETWORK CODE. These indicators belong to the OctLurk /
+// SilkLurk BACKDOOR, which the loader decrypts and injects.
+//
+// EXCLUDED DELIBERATELY: 45.138.157.165. Published by Kaspersky as an OctLurk
+// C2, but it concurrently hosted feikuai.tv and feikuai.in - long-running
+// commercial Chinese domains - from Mar 2025 to Jan 2026. It is shared
+// hosting. Blocking or alerting on the IP will generate false positives.
+// Use the FQDN dns.multitoconference.com instead.
+// ---------------------------------------------------------------------
+let c2_domains = dynamic([
+    "dns.multitoconference.com", "tj.tajikistandip.com",
+    "fm01.clouddevicemetrics.com", "confbase.mdpsupport.net",
+    "digital.leroymerling.com", "api2.annoyingremote.com",
+    "about.blsouqs.com", "ssl.blsouqs.com", "dns.ssentialserv.xyz",
+    "tyhbgtyuj.gleeze.com", "wedfcvbn.gleeze.com", "rgnojb.casacam.net",
+    "ctyuhjerf.kozow.com", "uyhvfredc.accesscam.org", "gycudore.kozow.com",
+    // --- NOT in vendor reporting - identified in this research ---
+    "nvwdvpzb.zone.id", "vxbydp.zone.id", "juywiqssk.2bd.net"
+]);
+let c2_ips = dynamic([
+    "154.196.162.76","95.179.210.138","45.77.136.228","95.179.141.26",
+    "45.32.152.50","212.11.39.138","195.86.120.2","154.196.187.73",
+    "45.61.149.112","64.7.198.130"
+]);
+DeviceNetworkEvents
+| where Timestamp > ago(90d)
+| where RemoteUrl has_any (c2_domains) or RemoteIP in (c2_ips)
+| project Timestamp, DeviceName, RemoteIP, RemoteUrl, RemotePort,
+          InitiatingProcessFileName, InitiatingProcessCommandLine
+
+
+// ---------------------------------------------------------------------
+// Q6 - RESPONSE VALIDATION  [CRITICAL]
+//
+// The service control interface is COSMETIC. `sc stop` makes the SCM report
+// STOPPED while the worker thread keeps running - no ExitProcess, no thread
+// termination, no event signal.
+//
+// If you stopped a suspicious service during response, run this to confirm
+// the host process actually terminated. Do not trust `sc query`.
+// ---------------------------------------------------------------------
+let suspect_device = "REPLACE_ME";
+let suspect_pid    = 0;             // host PID at time of `sc stop`
+DeviceProcessEvents
+| where Timestamp > ago(1d)
+| where DeviceName == suspect_device
+| where ProcessId == suspect_pid
+| project Timestamp, DeviceName, ProcessId, FileName, ActionType, ProcessCommandLine
+| sort by Timestamp asc
+// Expect a ProcessTerminated event. Its ABSENCE means the loader survived
+// the service stop. Terminate the host process directly.
+
+
+// ---------------------------------------------------------------------
+// Q7 - BROAD ANOMALY SWEEP  (no IOCs required)
+// Two-export service DLLs written outside normal software distribution.
+// Use when hunting variants rather than this specific build.
+// ---------------------------------------------------------------------
+DeviceFileEvents
+| where Timestamp > ago(30d)
+| where FileName endswith ".dll"
+| where FolderPath has_any (@"C:\Windows\System32\", @"C:\ProgramData\", @"C:\Windows\Tasks\")
+| where InitiatingProcessFileName !in~ ("TiWorker.exe","TrustedInstaller.exe",
+                                        "msiexec.exe","svchost.exe")
+| summarize FirstSeen = min(Timestamp), Devices = dcount(DeviceName),
+            Hosts = make_set(DeviceName, 10)
+        by FileName, SHA256, InitiatingProcessFileName
+| where Devices <= 3            // rare in the estate
+| sort by FirstSeen desc
